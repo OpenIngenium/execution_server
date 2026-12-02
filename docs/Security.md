@@ -21,13 +21,13 @@ exists and, where relevant, what is absent.
      and disables `verify_nbf`/`verify_aud`.
   3. Extracts `scopes` (list of strings, or list of `{"scope": ...}` dicts)
      and `username` from the decoded claims.
-  4. `401` if the token's scope set does not intersect `required_scopes`.
+  4. `403` `{"message": "JWT scope requirement was not met."}` if the token's
+     scope set does not intersect `required_scopes`. A token without a
+     `scopes` claim is treated as having no scopes (also `403`).
   5. On any exception during decode (bad signature, expired, malformed),
-     returns `401` with the exception's traceback text embedded in the JSON
-     `message` field (`f'Invalid JWT token: {traceback.format_exc()}'`) —
-     **note**: this includes a full Python traceback in the HTTP response
-     body, which is a verbose-error-disclosure pattern worth being aware of
-     when exposing this service beyond a trusted network.
+     returns `401` `{"message": "Invalid or expired token"}`. The traceback
+     is written to the server log only, never to the response.
+  6. For venue-scoped routes, the venue check described below.
 - **`PUBLIC_PEM` has no default** (`os.environ.get('PUBLIC_PEM', '')` — empty
   string). An empty/invalid key makes `jwt.decode` fail for *every* request,
   so the service fails **closed** (no bypass) if this variable is unset, but
@@ -38,13 +38,13 @@ exists and, where relevant, what is absent.
 
 Five scope strings appear in the codebase: `execute:wsts`, `execute:testbed`,
 `execute:sit`, `execute:other`, `admin`. Every `/executions/...` route
-requires membership in the four `execute:*` scopes (any one is sufficient —
-it's a set intersection, not "all required"). Only `/logging` requires
-`admin`. `/health` requires none. There is no per-execution or per-venue
-authorization check beyond scope membership — any caller with an `execute:*`
-scope can register/run/halt/switch **any** `execution_id`; the token does not
-appear to be checked against the specific execution it's acting on anywhere
-in `image/execution_server.py`.
+requires one of the four `execute:*` scopes.
+Only `/logging` requires `admin`. `/health` requires none.
+
+`register`, `unregister`, `copy_state` and `switch` still accept any
+`execute:*` scope: core (and, for `switch`, the kernel itself) calls them.
+Restricting them to a service identity is planned with auth-service service
+tokens.
 
 ## Token exchange: Ingenium token → venue token
 
@@ -80,6 +80,24 @@ server moments earlier — but it does mean the refresh path itself does not
 re-authenticate the caller. If `PRIVATE_PEM`/`EXEC_VENUE_PRIVATE_PEM` were
 ever exposed, so would be the ability to mint arbitrary refreshed tokens with
 attacker-chosen unverified claims.
+
+## Step dispatch allowlist
+
+`run_step()` dispatches by the step's `code.name` (`<module>.<function>`),
+which comes from the stored procedure element or the run request body. Only
+the function `run` may be called (`code name is not allowed` otherwise). Every
+step module in `ingenium_embedded` defines `run(step)` and no other module
+does (`tests/unit/test_execution_server.py` checks this), so library functions
+such as `ingenium_library.*` can't be invoked through a step definition.
+
+## Error replies
+
+Handler errors outside step execution (register, unregister, config_value,
+variable_value, halt, copy_state, switch, logging) reply with a generic
+message ending in `reference <uuid>`; the traceback is logged under that
+reference only (`send_error`). Errors inside step results returned by `run`
+(`meta_data.error`, with `details`) are unchanged: they are part of the
+execution record shown to the test conductor.
 
 ## TLS / transport
 
@@ -149,6 +167,8 @@ The repository does not document or implement, as far as the source shows:
   are set anywhere in `execution_server.py`).
 - Tornado XSRF cookie protection (`xsrf_cookies` is not enabled in
   `settings`).
-- Per-execution ownership checks (see Authorization above).
+- Per-execution ownership checks (test conductor, participants). core
+  enforces the test-conductor rule before calling `run`.
+- Token revocation (the auth-service logout blacklist / `jti`).
 - Audit logging beyond the structured request/step logs described in
   [Error Handling](Error-handling.md).
