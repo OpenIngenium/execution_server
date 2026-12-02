@@ -45,11 +45,17 @@ Wraps exactly one `ProcessPoolExecutor(max_workers=1)`. Public surface:
 Decorator factory applied to every handler method. If `required_scopes` is
 non-empty it requires an `Authorization: Bearer <jwt>` header, decodes it
 with `jwt.decode(token, public_pem, algorithms=['RS256'], options=jwt_options)`
-(`jwt_options` disables `verify_nbf`/`verify_aud`, enables the rest), checks
-that the token's `scopes` claim intersects `required_scopes`, and only then
+(`jwt_options` disables `verify_nbf`/`verify_aud`, enables the rest; a failure
+is `401 Invalid or expired token`, details logged), checks that the token's
+`scopes` claim intersects `required_scopes` (`403` otherwise), and only then
 calls the wrapped function — attaching `handler.jwt_token`, `handler.jwt_decoded`,
 and `handler.log_dict` first. With an empty `required_scopes` list, auth is
 skipped entirely (used only by `HealthHandler`).
+
+### `send_error(handler, status, message, extra=None)`
+Replies with `message` plus `If it keeps failing, contact an administrator
+with reference <uuid>.` and a `reference` field, and logs the current
+traceback under that reference. Used by the non-step handler error paths.
 
 ### `RequestLogHandler(RequestHandler)`
 Base class for every handler. Overrides `finish()` to log the response via
@@ -59,7 +65,8 @@ logs), everything else logs `self.log_dict` (populated by `exec_api`) at
 `data` when present.
 
 ### Standalone functions
-- `run_step(step)` — dynamic dispatch by `step['code']['name']`; see
+- `run_step(step)` — dynamic dispatch by `step['code']['name']`, limited to
+  `<module>.run`; see
   [Architecture § Step dispatch](Architecture.md#step-dispatch).
 - `run_execution(step, execution_id, elem_id, user_name, run_mode)` — the
   single-step (`SYNC`) and multi-step AUTO-loop (else) entry point submitted
