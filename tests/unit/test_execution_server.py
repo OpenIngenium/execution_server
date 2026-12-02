@@ -128,3 +128,32 @@ class TestRunStep:
         monkeypatch.setattr(es, "refresh_venue_tokens", lambda: None)
         with pytest.raises(Exception):
             es.run_step({"code": {"name": "badformat"}})
+
+    @pytest.mark.parametrize("code_name", [
+        "ingenium_library.get_empty_dict_by_default",  # a library function, not a step entry point
+        "cmd_step.run_dummy",
+        "wait_step.__init__",
+        "os.system",
+    ])
+    def test_only_step_run_entry_points_are_dispatched(self, monkeypatch, code_name):
+        monkeypatch.setattr(es, "refresh_venue_tokens", lambda: None)
+        imported = []
+        monkeypatch.setattr(es.importlib, "import_module", lambda name: imported.append(name))
+        with pytest.raises(Exception, match="code name is not allowed"):
+            es.run_step({"code": {"name": code_name}})
+        assert imported == []
+
+    def test_module_name_must_be_an_identifier(self, monkeypatch):
+        monkeypatch.setattr(es, "refresh_venue_tokens", lambda: None)
+        with pytest.raises(Exception, match="code name is not allowed"):
+            es.run_step({"code": {"name": "wait step.run"}})
+
+    def test_every_step_module_defines_run_and_nothing_else_does(self):
+        # The allowlist relies on this: run() exists only in step modules
+        import importlib
+        import pkgutil
+        import ingenium_embedded
+        with_run = sorted(m.name for m in pkgutil.iter_modules(ingenium_embedded.__path__)
+                          if callable(getattr(importlib.import_module(f"ingenium_embedded.{m.name}"), "run", None)))
+        assert len(with_run) == 25
+        assert all("_step" in name and name != "ingenium_step_sdk" for name in with_run)
