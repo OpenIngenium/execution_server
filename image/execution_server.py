@@ -20,6 +20,7 @@ import signal
 
 import ast
 import traceback
+import uuid
 
 from configparser import ConfigParser
 
@@ -81,6 +82,11 @@ def run_step(step):
 
     module_name = segments[0]
     function_name = segments[1]
+
+    # Only step entry points may be dispatched: every step module defines run(step),
+    # and no other module in ingenium_embedded does.
+    if function_name != 'run' or not module_name.isidentifier():
+        raise Exception(f'code name is not allowed: {code_name}. Only <step module>.run can be run.')
 
     full_module_name = f'ingenium_embedded.{module_name}'
 
@@ -817,6 +823,27 @@ class WorkerPool(object):
             return False, run_mode    
 
 
+def scope_names(scopes):
+    """Scope names from a token's scopes claim: {scope, venue_group_id} objects or plain strings."""
+    if not isinstance(scopes, list):
+        return []
+    return [scope.get('scope', '') if isinstance(scope, dict) else scope for scope in scopes]
+
+
+def send_error(handler, status, message, extra=None):
+    """
+    Reply with a generic message and a reference id; the real error (the current
+    exception's traceback, when there is one) is logged under that reference only.
+    """
+    reference = str(uuid.uuid4())
+    logger.error(f'{message} reference: {reference}\n{traceback.format_exc()}')
+    body = {'message': f'{message} If it keeps failing, contact an administrator with reference {reference}.',
+            'reference': reference}
+    body.update(extra or {})
+    handler.set_status(status)
+    handler.finish(json.dumps(body, indent=4))
+
+
 def exec_api(*args0, **kwargs0):
     def decorator(func):
         @wraps(func)
@@ -855,37 +882,38 @@ def exec_api(*args0, **kwargs0):
                                 algorithms=['RS256'],
                                 options=jwt_options
                             )
-
-                            # logger.debug('jwt_decoded: %s', json.dumps(jwt_decoded, indent=4))
-                            actual_scopes = list(map(lambda scope : scope.get('scope', '') if isinstance(scope, dict) else scope, jwt_decoded['scopes']))
-                            # logger.debug('required_scopes: %s', required_scopes)
-                            # logger.debug('actual_scopes: %s', actual_scopes)
-                            user_name = jwt_decoded.get('username', '')
-                            
-                            set_required = set(required_scopes)
-                            set_actual = set(actual_scopes)
-
-                            if len(set_required) > 0 and len(set_required.intersection(set_actual)) == 0:
-                                handler.set_status(401)
-                                handler.finish(json.dumps({'message': 'JWT scope requirement was not met.'}))
-                            else:
-                                # Make jwt_token available to the request handler
-                                handler.jwt_token = jwt_token
-                                handler.jwt_decoded = jwt_decoded
-
-                                # func may contain async calls. So the wrapper is going to return before func is done.
-                                # Make log data available to the request handler and let handler.finish() generate log.
-                                # event_description will be used as message in finish method but itself won't be included in the log 
-                                # by json_log_config.
-                                
-                                handler.log_dict = {'event': event_name, 'event_description': event_description, 'user_name': user_name}
-                                return func(*args)
-
                         except Exception as e:
-                            msg = f'Invalid JWT token: {traceback.format_exc()}'
-                            logger.error(msg)
+                            # The details stay in the log; the caller only learns that the token was refused
+                            logger.error(f'Invalid JWT token: {traceback.format_exc()}')
                             handler.set_status(401)
-                            handler.finish(json.dumps({'message': msg}))
+                            handler.finish(json.dumps({'message': 'Invalid or expired token'}))
+                            return
+
+                        # logger.debug('jwt_decoded: %s', json.dumps(jwt_decoded, indent=4))
+                        actual_scopes = scope_names(jwt_decoded.get('scopes'))
+                        # logger.debug('required_scopes: %s', required_scopes)
+                        # logger.debug('actual_scopes: %s', actual_scopes)
+                        user_name = jwt_decoded.get('username', '')
+
+                        set_required = set(required_scopes)
+                        set_actual = set(actual_scopes)
+
+                        if len(set_required) > 0 and len(set_required.intersection(set_actual)) == 0:
+                            handler.set_status(403)
+                            handler.finish(json.dumps({'message': 'JWT scope requirement was not met.'}))
+                            return
+
+                        # Make jwt_token available to the request handler
+                        handler.jwt_token = jwt_token
+                        handler.jwt_decoded = jwt_decoded
+
+                        # func may contain async calls. So the wrapper is going to return before func is done.
+                        # Make log data available to the request handler and let handler.finish() generate log.
+                        # event_description will be used as message in finish method but itself won't be included in the log 
+                        # by json_log_config.
+
+                        handler.log_dict = {'event': event_name, 'event_description': event_description, 'user_name': user_name}
+                        return func(*args)
                         
                 else:
                     logger.warning('Authorization header was not provided.')
@@ -950,17 +978,9 @@ class ExecutionHandler(RequestLogHandler):
             self.set_status(204)
             self.finish()
         except Exception as ex:
-            logger.exception('Error while setting venue info for execution')            
-            err_msg = str(ex)
-            self.set_status(400)
-            
-            err_dict = {'message': err_msg,
-                        'details': [traceback.format_exc()],
-                        'error_type': 'INGENIUM_SERVICE_ERROR',
-                        'error_source': 'EXECUTION_SERVICE',
-                        'http_code_at_source': 0}
-                            
-            self.finish(json.dumps(err_dict, indent=4))
+            send_error(self, 400, 'Could not register the execution.',
+                       {'details': [], 'error_type': 'INGENIUM_SERVICE_ERROR',
+                        'error_source': 'EXECUTION_SERVICE', 'http_code_at_source': 0})
             
     @exec_api(required_scopes=['execute:wsts', 'execute:testbed', 'execute:sit', 'execute:other'], event='unregister_execution', description='Unregister an execution')
     def delete(self, execution_id):
@@ -971,17 +991,9 @@ class ExecutionHandler(RequestLogHandler):
             self.set_status(204)
             self.finish()
         except Exception as ex:
-            logger.exception('Error while unregistering an execution')            
-            err_msg = str(ex)
-            self.set_status(400)
-            
-            err_dict = {'message': err_msg,
-                        'details': [traceback.format_exc()],
-                        'error_type': 'INGENIUM_SERVICE_ERROR',
-                        'error_source': 'EXECUTION_SERVICE',
-                        'http_code_at_source': 0}
-                            
-            self.finish(json.dumps(err_dict, indent=4))
+            send_error(self, 400, 'Could not unregister the execution.',
+                       {'details': [], 'error_type': 'INGENIUM_SERVICE_ERROR',
+                        'error_source': 'EXECUTION_SERVICE', 'http_code_at_source': 0})
 
 class RunHandler(RequestLogHandler):
     @gen.coroutine
@@ -1108,11 +1120,7 @@ class ConfigHandler(RequestLogHandler):
                 raise Exception(msg)            
 
         except:
-            err_msg = traceback.format_exc()
-            logger.error(err_msg)
-            self.set_status(400)
-            err_dict = {'message': err_msg}
-            self.finish(json.dumps(err_dict, indent=4))            
+            send_error(self, 400, 'Could not read the configuration value.')
 
 class VariableHandler(RequestLogHandler):
     @exec_api(required_scopes=['execute:wsts', 'execute:testbed', 'execute:sit', 'execute:other'], event='get_variable_value', description='Get value of a step variable')
@@ -1140,11 +1148,7 @@ class VariableHandler(RequestLogHandler):
             self.finish(json.dumps(res_dict, indent=4))
 
         except:
-            err_msg = traceback.format_exc()
-            logger.error(err_msg)
-            self.set_status(400)
-            err_dict = {'message': err_msg}
-            self.finish(json.dumps(err_dict, indent=4))
+            send_error(self, 400, 'Could not read the variable value.')
 
 class HaltHandler(RequestLogHandler):
 
@@ -1227,11 +1231,7 @@ class HaltHandler(RequestLogHandler):
                 self.set_status(404)
                 self.finish()                    
         except:
-            err_msg = traceback.format_exc()
-            logger.error(err_msg)
-            self.set_status(500)
-            err_dict = {'message': err_msg}
-            self.finish(json.dumps(err_dict, indent=4))
+            send_error(self, 500, 'Could not halt the execution.')
 
 class CopyStateHandler(RequestLogHandler):
     @exec_api(required_scopes=['execute:wsts', 'execute:testbed', 'execute:sit', 'execute:other'], event='copy_execution_state', 
@@ -1251,11 +1251,7 @@ class CopyStateHandler(RequestLogHandler):
             self.set_status(200)
             self.finish(json.dumps(res_dict, indent=4))
         except:
-            err_msg = traceback.format_exc()
-            logger.error(err_msg)
-            self.set_status(400)
-            err_dict = {'message': err_msg}
-            self.finish(json.dumps(err_dict, indent=4))
+            send_error(self, 400, 'Could not copy the execution state.')
 
 class SwitchHandler(RequestLogHandler):
     @exec_api(required_scopes=['execute:wsts', 'execute:testbed', 'execute:sit', 'execute:other'], event='switch_execution', 
@@ -1275,11 +1271,7 @@ class SwitchHandler(RequestLogHandler):
             self.set_status(204)
             self.finish()
         except:
-            err_msg = traceback.format_exc()
-            logger.error(err_msg)
-            self.set_status(400)
-            err_dict = {'message': err_msg}
-            self.finish(json.dumps(err_dict, indent=4))
+            send_error(self, 400, 'Could not switch the execution.')
 
 class LoggingHandler(RequestLogHandler):
 
@@ -1300,11 +1292,7 @@ class LoggingHandler(RequestLogHandler):
                 err_dict = {'message': err_msg}
                 self.finish(json.dumps(err_dict))
         except:
-            err_msg = traceback.format_exc()
-            logger.error(err_msg)
-            self.set_status(400)
-            err_dict = {'message': err_msg}
-            self.finish(json.dumps(err_dict))
+            send_error(self, 400, 'Could not update the logging configuration.')
 
     @exec_api(required_scopes=['admin'], event='get_logging', description='Get logging configuration')
     def get(self):
