@@ -105,7 +105,8 @@ The API is versioned under `/api/v4` and fully described in [`execution.yaml`](e
 | `GET` | `/api/v4/health` | Health check (no auth) |
 
 All routes except `/health` require an `Authorization: Bearer <JWT>` header. The token is verified
-with `PUBLIC_PEM` (RS256) and must carry one of the scopes listed above for that route.
+with `PUBLIC_PEM` (RS256) and must carry one of the scopes listed above for that route (`403` if
+not). See [Security](docs/Security.md).
 
 Example: register an execution, then run a step.
 
