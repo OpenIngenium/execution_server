@@ -28,12 +28,22 @@ with a guard currently logs `"Guard condition was met."` unconditionally and
 proceeds to execute. This is a documented-by-comment gap in the
 implementation, not a bug you introduced.
 
+## Error message ending in `reference <uuid>`
+
+A handler outside step execution failed. The traceback is in the server log
+under that reference; search for it.
+
+## `code name is not allowed: <name>`
+
+A step's `code.name` isn't `<module>.run`. Only step entry points can be run;
+check the step definition in core (`api/step_definitions.js`).
+
 ## Empty/unset `PUBLIC_PEM` → every authenticated request fails with 401
 
 `exec_api` decodes inbound JWTs against `os.environ.get('PUBLIC_PEM', '')`.
 If unset, `jwt.decode` fails for every request to every route except
-`/health`, and the response body includes
-`f'Invalid JWT token: {traceback.format_exc()}'`. This is the first thing to
+`/health`: the response is `{"message": "Invalid or expired token"}` and the
+server log has `Invalid JWT token: <traceback>`. This is the first thing to
 check if *all* non-health requests return `401` — see
 [Configuration](Configuration.md#jwt--authentication) and
 [Security](Security.md#authentication).

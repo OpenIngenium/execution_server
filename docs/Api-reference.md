@@ -9,32 +9,46 @@ matching `execution_id` as `[0-9a-zA-Z\-]+`.
 
 | Method | Path | Handler | Required scopes | Purpose |
 |---|---|---|---|---|
-| `PUT` | `/api/v4/executions/{execution_id}` | `ExecutionHandler.put` | `execute:wsts`, `execute:testbed`, `execute:sit`, `execute:other` | Register an execution against a venue (`VenueInfo` body: `venue_id`, `name`, `ampcs_address`, `sse_address`, `type`). Stores these into Redis via `StateManager`. |
+| `PUT` | `/api/v4/executions/{execution_id}` | `ExecutionHandler.put` | `execute:wsts`, `execute:testbed`, `execute:sit`, `execute:other` (any one) | Register an execution against a venue (`VenueInfo` body: `venue_id`, `name`, `ampcs_address`, `sse_address`, `type`). Stores these into Redis via `StateManager`. |
 | `DELETE` | `/api/v4/executions/{execution_id}` | `ExecutionHandler.delete` | same | Deletes the execution's Redis hash (`StateManager.delete_execution`). |
-| `POST` | `/api/v4/executions/{execution_id}/run` | `RunHandler.post` | same | Runs a step. Query params: `run_mode` (`SYNC`\|`ASYNC`, default `SYNC`), `elem_id` (used when no body `step` is given). Body: `Step` (optional). See [Data Flows](Data-flows.md). |
-| `GET` | `/api/v4/executions/{execution_id}/config_value` | `ConfigHandler.get` | same | Reads a single config field (query param `parameter_name`) via `StateManager.get_config_value`, then `ast.literal_eval`s the stored string back into a Python value. |
-| `GET` | `/api/v4/executions/{execution_id}/variable_value` | `VariableHandler.get` | same | Reads a manual-input variable by name (query param `variable_name`) via `StateManager.get_variable_value`. |
-| `POST` | `/api/v4/executions/{execution_id}/copy_state` | `CopyStateHandler.post` | same | Copies cached execution state to `target_execution_id` (query param) via `ingenium_library.copy_execution_state`. |
-| `POST` | `/api/v4/executions/{execution_id}/switch` | `SwitchHandler.post` | same | Reassigns a **busy** worker from `execution_id` to `target_execution_id` (query param) via `WorkerPool.switch_execution`. Used internally during procedure-section call/import (`run_execution`), and is itself called cross-process via the `EXECUTION_SERVER` base URL. |
-| `POST` | `/api/v4/executions/{execution_id}/halt` | `HaltHandler.post` | same | Cancels the step currently running for this execution (`WorkerPool.cancel_run`); for an in-flight `CUSTOM_SCRIPT`, first fetches/retrieves its log file and calls `halt_script`. |
+| `POST` | `/api/v4/executions/{execution_id}/run` | `RunHandler.post` | any `execute:*` | Runs a step. Query params: `run_mode` (`SYNC`\|`ASYNC`, default `SYNC`), `elem_id` (used when no body `step` is given). Body: `Step` (optional). See [Data Flows](Data-flows.md). |
+| `GET` | `/api/v4/executions/{execution_id}/config_value` | `ConfigHandler.get` | any `execute:*` | Reads a single config field (query param `parameter_name`) via `StateManager.get_config_value`, then `ast.literal_eval`s the stored string back into a Python value. |
+| `GET` | `/api/v4/executions/{execution_id}/variable_value` | `VariableHandler.get` | any `execute:*` | Reads a manual-input variable by name (query param `variable_name`) via `StateManager.get_variable_value`. |
+| `POST` | `/api/v4/executions/{execution_id}/copy_state` | `CopyStateHandler.post` | any `execute:*` | Copies cached execution state to `target_execution_id` (query param) via `ingenium_library.copy_execution_state`. |
+| `POST` | `/api/v4/executions/{execution_id}/switch` | `SwitchHandler.post` | any `execute:*` | Reassigns a **busy** worker from `execution_id` to `target_execution_id` (query param) via `WorkerPool.switch_execution`. Used internally during procedure-section call/import (`run_execution`), and is itself called cross-process via the `EXECUTION_SERVER` base URL. |
+| `POST` | `/api/v4/executions/{execution_id}/halt` | `HaltHandler.post` | any `execute:*` | Cancels the step currently running for this execution (`WorkerPool.cancel_run`); for an in-flight `CUSTOM_SCRIPT`, first fetches/retrieves its log file and calls `halt_script`. |
 | `GET` | `/api/v4/logging` | `LoggingHandler.get` | `admin` | Returns `{"level": <current level name>}`. |
 | `POST` | `/api/v4/logging` | `LoggingHandler.post` | `admin` | Body `{"level": "<DEBUG|INFO|WARNING|ERROR|CRITICAL>"}`; calls `logger.setLevel(...)` on the `Global` logger at runtime. |
 | `GET` | `/api/v4/health` | `HealthHandler.get` | *(none)* | Always `200 {"status": "OK", "message": ""}`. No auth. |
 
+### Authorization responses
+
+| Status | Body `message` | When |
+|---|---|---|
+| `401` | `Authorization header was not provided.` / `invalid authorization header` | no or malformed `Authorization: Bearer <token>` |
+| `401` | `Invalid or expired token` | signature, expiry or format check failed (details in the server log only) |
+| `403` | `JWT scope requirement was not met.` | none of the route's scopes is in the token (or no `scopes` claim) |
+
 ### Error responses
 
-Handlers that raise use a consistent shape (see e.g. `ExecutionHandler.put`'s
-`except` block):
+Handler errors outside step execution reply with a generic message and a
+reference; the traceback is in the server log under that reference. Register
+and unregister keep the `ErrorResponse` fields:
 
 ```json
 {
-  "message": "<str(exception)>",
-  "details": ["<traceback text>"],
+  "message": "Could not register the execution. If it keeps failing, contact an administrator with reference <uuid>.",
+  "reference": "<uuid>",
+  "details": [],
   "error_type": "INGENIUM_SERVICE_ERROR",
   "error_source": "EXECUTION_SERVICE",
   "http_code_at_source": 0
 }
 ```
+
+The other handlers (config_value, variable_value, halt, copy_state, switch,
+logging) send `message` and `reference` only. Step errors returned by `run`
+inside the step (`execution.meta_data.error`) still carry their `details`.
 
 This matches `execution.yaml`'s `ErrorResponse` definition, though the
 `error_type`/`error_source` enum values used at the HTTP-handler layer
@@ -85,7 +99,9 @@ definition (which extends `ProcedureElement`), shaped like:
 ## Step dispatch convention
 
 `run_step(step)` (`image/execution_server.py`) requires `code.name` to be
-exactly `"<module>.<function>"` (a single `.`); it raises otherwise. It then:
+exactly `"<module>.run"` (a single `.`, a Python identifier as the module, and
+the function `run`); it raises `code name is not allowed` otherwise. Only step
+modules define `run`, so only step entry points can be dispatched. It then:
 
 ```python
 full_module_name = f'ingenium_embedded.{module_name}'
@@ -94,11 +110,11 @@ function_to_call = getattr(step_module, function_name)
 return function_to_call(step)
 ```
 
-In practice `function_name` is almost always `run` (see the catalog in
+`function_name` must be `run` (see the catalog in
 [Core Components](Core-components.md#step-modules--catalog)); a few
-modules also expose `run_dummy`/`run_dummy_get_session_info` as alternate
-entry points intended for direct invocation by test tooling rather than
-through `code.name` (the `run_dummy` *branch inside* `run` is a separate,
+modules also expose `run_dummy`/`run_dummy_get_session_info`, which can't be
+dispatched through `code.name` and are intended for direct invocation by test
+tooling (the `run_dummy` *branch inside* `run` is a separate,
 more common mechanism — see below).
 
 ## The `run_dummy` fake-venue convention

@@ -6,7 +6,9 @@ Because `run_step()` (`image/execution_server.py`) dispatches purely by
 dynamically importing `ingenium_embedded.<module>` and calling
 `getattr(module, function)(step)` from `step['code']['name']`, **adding a new
 step type requires no change to `execution_server.py`'s routing at all** —
-only a new module under `image/ingenium_embedded/`. This is the primary,
+only a new module under `image/ingenium_embedded/` whose entry point is named
+`run(step)` (only `run` can be dispatched; the step definition's `code.name`
+is `<module>.run`). This is the primary,
 code-verified extension point in this repository.
 
 Steps, using the existing modules as templates (e.g.
@@ -80,17 +82,17 @@ verifies):
 
 1. Add a `RequestLogHandler` subclass in `image/execution_server.py`,
    following the pattern of the existing handlers (each HTTP method wrapped
-   in `@exec_api(required_scopes=[...], event='...', description='...')`,
+   in `@exec_api(required_scopes=[...], event='...', description='...')`;
+   use `send_error(...)` in `except` blocks instead of returning tracebacks,
    body parsed with `tornado.escape.json_decode`, response written with
    `self.finish(json.dumps(...))`).
 2. Register the route (path regex, handler class) in the `handlers` list
    inside `ExecutionServer.__init__`.
 3. Add the corresponding `path`/`definitions` entries to `execution.yaml`.
-4. Add tests. Note from [Testing](Testing.md): handler-level HTTP
-   behavior is currently **not** unit-tested in this repository (only the
-   pure-logic helpers around it are) — if you add handler tests, you would
-   be establishing a new pattern, not following an existing one; consider
-   using Tornado's `AsyncHTTPTestCase` if you do.
+4. Add tests. Handler-level tests follow `tests/unit/test_exec_api.py`
+   (Tornado's `AsyncHTTPTestCase` with the real handler classes, an in-memory
+   state manager and worker pool, and generated RS256 keys); cover the
+   scope checks (401/403).
 
 ## Extension point: adding a new external integration
 

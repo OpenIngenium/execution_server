@@ -109,12 +109,14 @@ sequenceDiagram
     Client->>ExecApi: HTTP request + Authorization: Bearer <JWT>
     ExecApi->>ExecApi: split "Bearer <token>", reject if malformed (401)
     ExecApi->>ExecApi: jwt.decode(token, PUBLIC_PEM, algorithms=["RS256"], options=jwt_options)
-    alt scopes intersect required_scopes (or none required)
+    alt invalid signature/expired/malformed token
+        ExecApi-->>Client: 401 {"message": "Invalid or expired token"}
+    else scopes don't intersect required_scopes
+        ExecApi-->>Client: 403 {"message": "JWT scope requirement was not met."}
+    else allowed
         ExecApi->>Handler: call wrapped get/post/put/delete
         Handler->>App: self.application.state_manager / worker_pool
         Handler-->>Client: JSON response + status code
-    else invalid signature/expired/insufficient scope
-        ExecApi-->>Client: 401 + {"message": ...}
     end
 ```
 
@@ -163,4 +165,5 @@ actually executes a step: it splits `step['code']['name']` (e.g.
 the `code.name` field set by Core, not by `step_type` directly** — the
 `step_type` enum in `execution.yaml` documents the supported categories, but
 the actual routing convention is "one module per step family, function
-usually named `run`". See [API Reference](Api-reference.md#step-dispatch-convention).
+named `run`" (only `run` is accepted, so only step entry points can be
+dispatched). See [API Reference](Api-reference.md#step-dispatch-convention).

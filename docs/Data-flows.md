@@ -19,7 +19,7 @@ POST /api/v4/executions/{execution_id}/run?run_mode=SYNC   (Step body)
 → StateManager.set_config_value(execution_id, "venue_token"/"ing_token"/"run_mode")
 → WorkerPool.submit_func(run_execution, step, execution_id, elem_id, user_name, "SYNC")
 → [worker subprocess] run_execution(...) — step is not None branch
-    → run_step(step)                      # dispatch by step['code']['name']
+    → run_step(step)                      # dispatch by step['code']['name'], only "<module>.run"
         → importlib.import_module("ingenium_embedded.<module>")
         → <module>.run(step)              # @ing_execution-wrapped
             → check_guard(step)

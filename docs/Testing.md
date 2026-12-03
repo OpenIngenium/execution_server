@@ -93,13 +93,21 @@ module's `run`/`run_dummy`, `verification_lib`'s `Verify` hierarchy and
 `CommandBase`/`FSWVerify`/`HWVerify`, JWT decode/refresh (`test_token_auth.py`),
 core pure-logic helpers in `execution_server.py` (`get_step_idx`,
 `needs_approval`, `requires_manual_input`, `is_command_step`, `run_step`'s
-dispatch logic, `get_pid`).
+dispatch logic and its `<module>.run` allowlist, `get_pid`), and the
+`exec_api` authorization plus the HTTP handlers in
+`tests/unit/test_exec_api.py`: the real handler classes run in Tornado's
+`AsyncHTTPTestCase` with an in-memory state manager and worker pool and
+generated RS256 keys (401/403 replies, halt,
+generic error replies). Note that
+`pyproject.toml` measures coverage for `ingenium_embedded` only, so
+`execution_server.py` isn't in the coverage figure.
 
 **Not unit-tested** (explicitly noted in `tests/unit/test_execution_server.py`'s
 module docstring and `pyproject.toml`'s coverage comment) — integration-scope,
 requiring real I/O or process orchestration:
-- The Tornado `RequestHandler` classes themselves (`ExecutionHandler`,
-  `RunHandler`, etc.) — HTTP-level behavior.
+- The Tornado `RequestHandler` classes against real Redis and real worker
+  processes (the auth layer and handler replies are covered with fakes in
+  `test_exec_api.py`).
 - `WorkerPool`/`WorkerProcess`'s actual `ProcessPoolExecutor` subprocess
   machinery.
 - `run_execution`'s full AUTO-loop orchestration against a real Core service.
